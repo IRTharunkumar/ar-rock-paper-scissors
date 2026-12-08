@@ -129,4 +129,21 @@ http://localhost:8080
 | `POST` | `/api/game/resume` | Resumes a paused match |
 | `POST` | `/api/game/restart` | Resets scores and match history and starts fresh |
 | `POST` | `/api/game/play` | Validates player gesture JSON, picks AI move, calculates winner |
-| `GET` | `/api/history` | Returns recorded round history |
+| `DELETE` / `GET` | `/api/history` | Returns recorded round history |
+
+---
+
+## 7. Hosting on GitHub Pages (`github.io`)
+
+The `docs/` folder contains a GitHub Pages-ready build of the 3D WebAR + MediaPipe GestureRecognizer site with automatic static fallback (plus an optional **Java Backend URL** setting if you host the Java backend separately).
+
+1. Open your GitHub repository: `https://github.com/IRTharunkumar/ar-rock-paper-scissors`
+2. Go to **Settings → Pages**.
+3. Under **Build and deployment**:
+   - **Source**: `Deploy from a branch`
+   - **Branch**: `main` and folder **`/docs`**
+4. Click **Save**. Within ~1 minute your live HTTPS link will be active at:
+   ```text
+   https://irtharunkumar.github.io/ar-rock-paper-scissors/
+   ```
+   *(Because GitHub Pages serves over HTTPS, webcam hand gesture recognition works directly in Chrome and Edge.)*
