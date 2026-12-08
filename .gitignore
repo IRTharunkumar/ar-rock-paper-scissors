@@ -1,0 +1,11 @@
+build/
+target/
+dist/
+*.class
+*.jar
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+*.iml
+.vscode/

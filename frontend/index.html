@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AR Rock Paper Scissors Arena</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Rajdhani:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="css/style.css">
+    <!-- Three.js for 3D AR Arena & Animated Objects -->
+    <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+    <!-- MediaPipe Hands for Real-Time Hand Gesture Recognition -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+    <!-- Optional True AR Backdrop (Live Camera behind 3D Scene) -->
+    <video id="arBackdropVideo" class="ar-backdrop-video hidden" playsinline muted autoplay></video>
+
+    <!-- Fullscreen 3D AR Arena Canvas -->
+    <canvas id="arenaCanvas"></canvas>
+
+    <!-- Atmospheric Vignette & Scanline Overlay -->
+    <div class="arena-vignette"></div>
+
+    <!-- Main Glassmorphism HUD -->
+    <div class="hud-root">
+        <!-- Top Header & First-to-5 Scoreboard -->
+        <header class="top-bar glass-panel">
+            <!-- Player Score Block (Left) -->
+            <div class="combatant-score player-side">
+                <div class="combatant-meta">
+                    <span class="combatant-tag neon-cyan">PLAYER // HUMAN</span>
+                    <span class="streak-pill" id="playerStreakPill">STREAK: 0</span>
+                </div>
+                <div class="score-row">
+                    <span class="score-value neon-cyan" id="playerScore">0</span>
+                    <div class="energy-bars" id="playerEnergyBars" aria-label="Player Score Meter">
+                        <span class="energy-pip"></span>
+                        <span class="energy-pip"></span>
+                        <span class="energy-pip"></span>
+                        <span class="energy-pip"></span>
+                        <span class="energy-pip"></span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Arena Center Title & Backend Status -->
+            <div class="arena-center-meta">
+                <div class="brand-title">AR <span class="slash">//</span> RPS ARENA</div>
+                <div class="sub-telemetry">
+                    <span class="round-badge" id="roundBadge">ROUND 0 &bull; FIRST TO 5</span>
+                    <span class="backend-pill" id="backendStatusPill" title="Java Backend Status">
+                        <span class="status-dot"></span>
+                        <span id="backendStatusText">CONNECTING JAVA...</span>
+                    </span>
+                </div>
+            </div>
+
+            <!-- AI Score Block (Right) -->
+            <div class="combatant-score ai-side">
+                <div class="combatant-meta">
+                    <span class="streak-pill ai" id="aiStreakPill">STREAK: 0</span>
+                    <span class="combatant-tag neon-purple">NEXUS AI // CPU</span>
+                </div>
+                <div class="score-row">
+                    <div class="energy-bars ai" id="aiEnergyBars" aria-label="AI Score Meter">
+                        <span class="energy-pip"></span>
+                        <span class="energy-pip"></span>
+                        <span class="energy-pip"></span>
+                        <span class="energy-pip"></span>
+                        <span class="energy-pip"></span>
+                    </div>
+                    <span class="score-value neon-purple" id="aiScore">0</span>
+                </div>
+            </div>
+        </header>
+
+        <!-- Backend Error Banner (Shown if Java Server unreachable) -->
+        <div id="backendErrorBanner" class="error-banner hidden" role="alert">
+            <span id="backendErrorMessage">Unable to reach Java backend server. Ensure Application.java is running.</span>
+            <button id="retryBackendBtn" class="btn-mini">RETRY CONNECTION</button>
+        </div>
+
+        <!-- Middle 3-Column AR Stage -->
+        <main class="arena-grid">
+            <!-- Left Column: Player Webcam, Hand Skeleton & Manual Fallback -->
+            <section class="panel-column left-column">
+                <div class="glass-panel camera-panel">
+                    <div class="panel-header">
+                        <span class="panel-title">PLAYER SENSOR // WEBCAM</span>
+                        <span class="mode-badge" id="inputModeBadge">CAMERA</span>
+                    </div>
+
+                    <div class="webcam-frame" id="webcamFrame">
+                        <video id="webcamVideo" playsinline muted autoplay></video>
+                        <canvas id="landmarkCanvas"></canvas>
+
+                        <!-- AR Corner Reticles -->
+                        <span class="reticle tl"></span>
+                        <span class="reticle tr"></span>
+                        <span class="reticle bl"></span>
+                        <span class="reticle br"></span>
+
+                        <!-- Camera Fallback / Permission Overlay -->
+                        <div class="webcam-overlay hidden" id="webcamFallbackOverlay">
+                            <div class="fallback-icon">&#9888;</div>
+                            <div class="fallback-title" id="webcamErrorTitle">CAMERA UNAVAILABLE</div>
+                            <p class="fallback-desc" id="webcamErrorDesc">
+                                Allow webcam access or use Manual Mode below to battle Nexus AI.
+                            </p>
+                            <button id="retryCameraBtn" class="btn-secondary btn-sm">ENABLE CAMERA</button>
+                        </div>
+
+                        <!-- Live Detected Gesture Pill -->
+                        <div class="detected-gesture-hud">
+                            <span class="gesture-label">DETECTED:</span>
+                            <span class="gesture-value" id="detectedGestureText">NONE</span>
+                        </div>
+                    </div>
+
+                    <!-- Gesture Confidence Bar -->
+                    <div class="confidence-wrap">
+                        <div class="confidence-header">
+                            <span>GESTURE LOCK CONFIDENCE</span>
+                            <span id="confidencePercent">0%</span>
+                        </div>
+                        <div class="confidence-track">
+                            <div class="confidence-fill" id="confidenceFill"></div>
+                        </div>
+                    </div>
+
+                    <!-- Gesture Guide Legend -->
+                    <div class="gesture-legend">
+                        <div class="legend-item"><strong>ROCK</strong><span>Closed Fist</span></div>
+                        <div class="legend-item"><strong>PAPER</strong><span>Open Palm</span></div>
+                        <div class="legend-item"><strong>SCISSORS</strong><span>2 Fingers</span></div>
+                    </div>
+
+                    <!-- Manual Selection Controls (Always accessible when camera unavailable or Manual Mode active) -->
+                    <div class="manual-controls" id="manualControlsSection">
+                        <div class="manual-header">
+                            <span id="manualHintLabel">MANUAL OVERRIDE / FALLBACK</span>
+                            <span class="kbd-hint">Keys: 1 / 2 / 3</span>
+                        </div>
+                        <div class="manual-buttons">
+                            <button class="move-btn" data-move="ROCK" id="btnManualRock">
+                                <span class="move-glyph">&#9994;</span>
+                                <span>ROCK</span>
+                            </button>
+                            <button class="move-btn" data-move="PAPER" id="btnManualPaper">
+                                <span class="move-glyph">&#9995;</span>
+                                <span>PAPER</span>
+                            </button>
+                            <button class="move-btn" data-move="SCISSORS" id="btnManualScissors">
+                                <span class="move-glyph">&#9996;</span>
+                                <span>SCISSORS</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Center Column: 3D Arena Stage & Holographic Overlays -->
+            <section class="center-stage">
+                <!-- Left / Right 3D Zone Labels -->
+                <div class="zone-labels">
+                    <div class="zone-badge left">
+                        <span class="zone-name">YOUR MOVE</span>
+                        <span class="zone-move" id="playerMoveDisplay">READY</span>
+                    </div>
+                    <div class="vs-emblem">VS</div>
+                    <div class="zone-badge right">
+                        <span class="zone-name">AI MOVE</span>
+                        <span class="zone-move" id="aiMoveDisplay">STANDBY</span>
+                    </div>
+                </div>
+
+                <!-- Animated Countdown Overlay (3, 2, 1, SHOOT!) -->
+                <div class="countdown-overlay hidden" id="countdownOverlay">
+                    <div class="countdown-ring"></div>
+                    <div class="countdown-text" id="countdownText">3</div>
+                    <div class="countdown-sub" id="countdownSubText">PREPARE GESTURE</div>
+                </div>
+
+                <!-- Round Outcome Banner (WIN / LOSE / DRAW) -->
+                <div class="result-banner hidden" id="resultBanner">
+                    <div class="result-verdict" id="resultVerdict">WIN</div>
+                    <div class="result-rule" id="resultRule">Rock crushes Scissors</div>
+                    <div class="result-moves" id="resultMoves">YOU: ROCK &nbsp;|&nbsp; AI: SCISSORS</div>
+                </div>
+
+                <!-- Paused Overlay -->
+                <div class="paused-overlay hidden" id="pausedOverlay">
+                    <div class="paused-card glass-panel">
+                        <h2>ARENA PAUSED</h2>
+                        <p>Simulation suspended. Resume when ready to continue the duel.</p>
+                        <button id="resumeOverlayBtn" class="btn-primary">RESUME MATCH</button>
+                    </div>
+                </div>
+
+                <!-- Idle Prompt before Starting -->
+                <div class="idle-prompt" id="idlePrompt">
+                    <p>PRESS <strong>START GAME</strong> TO ENTER THE ARENA</p>
+                </div>
+            </section>
+
+            <!-- Right Column: AI Telemetry & Match History -->
+            <section class="panel-column right-column">
+                <div class="glass-panel ai-panel">
+                    <div class="panel-header">
+                        <span class="panel-title">AI CORE // NEXUS</span>
+                        <span class="ai-state-badge" id="aiStateBadge">STANDBY</span>
+                    </div>
+                    <div class="ai-stats-grid">
+                        <div class="stat-box">
+                            <span class="stat-label">DRAWS</span>
+                            <span class="stat-val" id="drawsCount">0</span>
+                        </div>
+                        <div class="stat-box">
+                            <span class="stat-label">YOUR BEST</span>
+                            <span class="stat-val neon-cyan" id="playerBestStreak">0</span>
+                        </div>
+                        <div class="stat-box">
+                            <span class="stat-label">AI BEST</span>
+                            <span class="stat-val neon-purple" id="aiBestStreak">0</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="glass-panel history-panel">
+                    <div class="panel-header">
+                        <span class="panel-title">MATCH HISTORY</span>
+                        <span class="history-count" id="historyCount">0 ROUNDS</span>
+                    </div>
+                    <div class="history-list" id="historyList">
+                        <div class="history-empty">No rounds recorded yet. Start a match to log battle telemetry.</div>
+                    </div>
+                </div>
+            </section>
+        </main>
+
+        <!-- Bottom Control Dock -->
+        <footer class="control-dock glass-panel">
+            <div class="dock-group primary-actions">
+                <button id="startGameBtn" class="btn-primary">
+                    <span class="btn-icon">&#9654;</span>
+                    <span id="startGameBtnLabel">START GAME</span>
+                </button>
+                <button id="pauseResumeBtn" class="btn-secondary" disabled>
+                    <span class="btn-icon" id="pauseIcon">&#10074;&#10074;</span>
+                    <span id="pauseResumeLabel">PAUSE</span>
+                </button>
+                <button id="restartGameBtn" class="btn-danger">
+                    <span class="btn-icon">&#8635;</span>
+                    <span>RESTART</span>
+                </button>
+            </div>
+
+            <div class="dock-group toggles">
+                <button id="soundToggleBtn" class="btn-toggle active" title="Toggle Sound Effects">
+                    <span id="soundToggleLabel">SOUND: ON</span>
+                </button>
+                <button id="arBackdropBtn" class="btn-toggle" title="Project 3D Arena over Live Webcam">
+                    <span id="arBackdropLabel">AR BACKDROP: OFF</span>
+                </button>
+                <button id="manualModeBtn" class="btn-toggle" title="Switch between Camera & Manual Input">
+                    <span id="manualModeLabel">MODE: AUTO</span>
+                </button>
+                <button id="autoNextBtn" class="btn-toggle active" title="Automatically launch next round">
+                    <span id="autoNextLabel">AUTO-ROUND: ON</span>
+                </button>
+            </div>
+        </footer>
+    </div>
+
+    <!-- Match Over Modal (First to 5) -->
+    <div class="modal-backdrop hidden" id="matchOverModal">
+        <div class="modal-card glass-panel">
+            <div class="modal-eyebrow">MATCH COMPLETE &bull; FIRST TO 5</div>
+            <h1 class="modal-title" id="matchWinnerTitle">VICTORY</h1>
+            <p class="modal-subtitle" id="matchWinnerSubtitle">You defeated NEXUS AI 5 - 2!</p>
+            <div class="modal-score-summary">
+                <div class="modal-score-box player">
+                    <span>YOU</span>
+                    <strong id="finalPlayerScore">5</strong>
+                </div>
+                <div class="modal-vs">-</div>
+                <div class="modal-score-box ai">
+                    <span>NEXUS AI</span>
+                    <strong id="finalAiScore">0</strong>
+                </div>
+            </div>
+            <div class="modal-actions">
+                <button id="playAgainBtn" class="btn-primary">PLAY AGAIN</button>
+                <button id="closeModalBtn" class="btn-secondary">VIEW ARENA</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Application Modules -->
+    <script src="js/sound.js"></script>
+    <script src="js/apiClient.js"></script>
+    <script src="js/arena3d.js"></script>
+    <script src="js/handTracker.js"></script>
+    <script src="js/game.js"></script>
+</body>
+</html>

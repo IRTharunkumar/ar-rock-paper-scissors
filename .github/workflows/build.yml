@@ -1,0 +1,39 @@
+name: Build and Test Java Backend
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Compile Java backend and build executable JAR
+        run: |
+          mkdir -p build/classes/static build/test-classes dist
+          javac --release 17 -encoding UTF-8 -d build/classes backend/src/main/java/com/arrps/*.java
+          cp -r frontend/* build/classes/static/
+          jar --create --file dist/ar-rps-arena.jar --main-class=com.arrps.Application -C build/classes .
+
+      - name: Run Java backend tests
+        run: |
+          javac --release 17 -encoding UTF-8 -cp build/classes -d build/test-classes backend/src/test/java/com/arrps/GameBackendTest.java
+          java -cp build/classes:build/test-classes com.arrps.GameBackendTest
+
+      - name: Upload executable JAR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ar-rps-arena-jar
+          path: dist/ar-rps-arena.jar
