@@ -18,10 +18,10 @@ const HAND_CONNECTIONS = [
 ];
 
 /**
- * MediaPipe GestureRecognizer controller.
+ * Hybrid MediaPipe GestureRecognizer + 21-landmark geometric classifier.
  * Maps Closed_Fist -> ROCK, Open_Palm -> PAPER, Victory -> SCISSORS,
- * applies confidence filtering + multi-frame stability, draws AR hand landmarks,
- * and outputs mirrored normalized hand coordinates for 3D AR tracking.
+ * and falls back to 3D hand landmark geometry whenever a hand is visible
+ * at tilted/side angles where MediaPipe's built-in label returns None.
  */
 export class GestureTracker {
     constructor({ videoEl, canvasEl, onDetection, onLoadingChange, onError }) {
@@ -33,65 +33,67 @@ export class GestureTracker {
         this.onError = onError || (() => {});
 
         this.recognizer = null;
-        this.loading = false;
+        this.loadPromise = null;
         this.running = false;
         this.rafId = null;
         this.lastVideoTime = -1;
+        this.lastTimestampMs = 0;
 
-        this.confidenceThreshold = 0.62;
+        this.confidenceThreshold = 0.55;
         this.stabilityBuffer = [];
-        this.requiredStableFrames = 4;
+        this.requiredStableFrames = 3;
         this.lastStableGesture = "NONE";
         this.lastStableConfidence = 0;
+        this.lastStableTimestamp = 0;
     }
 
     setConfidenceThreshold(value) {
-        this.confidenceThreshold = Math.max(0.4, Math.min(0.95, Number(value) || 0.62));
+        this.confidenceThreshold = Math.max(0.4, Math.min(0.95, Number(value) || 0.55));
     }
 
     async ensureModelLoaded() {
         if (this.recognizer) {
             return true;
         }
-        if (this.loading) {
-            return false;
+        if (this.loadPromise) {
+            return this.loadPromise;
         }
 
-        this.loading = true;
         this.onLoadingChange(true);
-
-        try {
-            const vision = await FilesetResolver.forVisionTasks(WASM_ROOT);
-            this.recognizer = await GestureRecognizer.createFromOptions(vision, {
-                baseOptions: {
-                    modelAssetPath: MODEL_URL,
-                    delegate: "GPU"
-                },
-                runningMode: "VIDEO",
-                numHands: 1
-            });
-            return true;
-        } catch (gpuError) {
-            // Fallback to CPU delegate if WebGL/GPU delegate is unavailable on older Windows drivers
+        this.loadPromise = (async () => {
             try {
                 const vision = await FilesetResolver.forVisionTasks(WASM_ROOT);
-                this.recognizer = await GestureRecognizer.createFromOptions(vision, {
-                    baseOptions: {
-                        modelAssetPath: MODEL_URL,
-                        delegate: "CPU"
-                    },
-                    runningMode: "VIDEO",
-                    numHands: 1
-                });
-                return true;
+                try {
+                    this.recognizer = await GestureRecognizer.createFromOptions(vision, {
+                        baseOptions: {
+                            modelAssetPath: MODEL_URL,
+                            delegate: "GPU"
+                        },
+                        runningMode: "VIDEO",
+                        numHands: 1
+                    });
+                    return true;
+                } catch {
+                    this.recognizer = await GestureRecognizer.createFromOptions(vision, {
+                        baseOptions: {
+                            modelAssetPath: MODEL_URL,
+                            delegate: "CPU"
+                        },
+                        runningMode: "VIDEO",
+                        numHands: 1
+                    });
+                    return true;
+                }
             } catch (err) {
                 this.onError("Failed to load MediaPipe GestureRecognizer model: " + (err?.message || err));
+                this.loadPromise = null;
                 return false;
+            } finally {
+                this.onLoadingChange(false);
             }
-        } finally {
-            this.loading = false;
-            this.onLoadingChange(false);
-        }
+        })();
+
+        return this.loadPromise;
     }
 
     async startLoop() {
@@ -134,15 +136,16 @@ export class GestureTracker {
             return;
         }
 
-        if (this.videoEl.readyState >= 2 && this.recognizer) {
+        if (this.videoEl.readyState >= 2 && this.videoEl.videoWidth > 0 && this.recognizer) {
             if (this.canvasEl.width !== this.videoEl.videoWidth || this.canvasEl.height !== this.videoEl.videoHeight) {
-                this.canvasEl.width = this.videoEl.videoWidth || 640;
-                this.canvasEl.height = this.videoEl.videoHeight || 480;
+                this.canvasEl.width = this.videoEl.videoWidth;
+                this.canvasEl.height = this.videoEl.videoHeight;
             }
 
-            const nowMs = performance.now();
             if (this.videoEl.currentTime !== this.lastVideoTime) {
                 this.lastVideoTime = this.videoEl.currentTime;
+                const nowMs = Math.max(this.lastTimestampMs + 1, Math.round(performance.now()));
+                this.lastTimestampMs = nowMs;
                 try {
                     const result = this.recognizer.recognizeForVideo(this.videoEl, nowMs);
                     this.processResult(result);
@@ -159,7 +162,7 @@ export class GestureTracker {
         this.clearCanvas();
 
         const landmarks = result?.landmarks?.[0];
-        const topGesture = result?.gestures?.[0]?.[0];
+        const categories = result?.gestures?.[0] || [];
 
         if (!landmarks) {
             this.stabilityBuffer = [];
@@ -176,20 +179,38 @@ export class GestureTracker {
             return;
         }
 
-        const rawCategory = topGesture?.categoryName || "None";
-        const score = topGesture?.score || 0;
-        const mapped = GESTURE_MAP[rawCategory] || "NONE";
-        const accepted = mapped !== "NONE" && score >= this.confidenceThreshold;
+        // 1. Check MediaPipe GestureRecognizer categories (scan all returned categories)
+        let detectedGesture = "NONE";
+        let detectedScore = 0;
+        let rawCategory = categories[0]?.categoryName || "Hand";
 
-        // Draw neon skeleton & hand halo
-        this.drawHandOverlay(landmarks, accepted ? mapped : "NONE");
+        for (const cat of categories) {
+            const mapped = GESTURE_MAP[cat.categoryName];
+            if (mapped && cat.score >= this.confidenceThreshold && cat.score > detectedScore) {
+                detectedGesture = mapped;
+                detectedScore = cat.score;
+                rawCategory = cat.categoryName;
+            }
+        }
 
-        // Update stability buffer
+        // 2. Geometric 21-landmark fallback for tilted/sideways hands where MediaPipe returns None
+        if (detectedGesture === "NONE") {
+            const geom = this.classifyFromLandmarks(landmarks);
+            if (geom.gesture !== "NONE" && geom.confidence >= this.confidenceThreshold) {
+                detectedGesture = geom.gesture;
+                detectedScore = geom.confidence;
+                rawCategory = `${geom.label} (Landmark)`;
+            }
+        }
+
+        this.drawHandOverlay(landmarks, detectedGesture);
+
+        // 3. Stability buffer (3 of last 5 frames)
         this.stabilityBuffer.push({
-            gesture: accepted ? mapped : "NONE",
-            confidence: accepted ? score : 0
+            gesture: detectedGesture,
+            confidence: detectedGesture === "NONE" ? 0 : detectedScore
         });
-        if (this.stabilityBuffer.length > 6) {
+        if (this.stabilityBuffer.length > 5) {
             this.stabilityBuffer.shift();
         }
 
@@ -210,17 +231,15 @@ export class GestureTracker {
         }
 
         const isStable = stableCount >= this.requiredStableFrames;
-        const avgConfidence = isStable ? confSums[stableGesture] / stableCount : score;
+        const avgConfidence = isStable ? confSums[stableGesture] / stableCount : detectedScore;
 
         if (isStable) {
             this.lastStableGesture = stableGesture;
             this.lastStableConfidence = avgConfidence;
-        } else {
-            this.lastStableGesture = "NONE";
-            this.lastStableConfidence = 0;
+            this.lastStableTimestamp = Date.now();
         }
 
-        // Palm center (landmark 9), mirrored on X to match selfie camera display
+        // Palm center (landmark 9), mirrored horizontally to match selfie view
         const palm = landmarks[9];
         const mirroredPos = {
             x: 1 - palm.x,
@@ -229,17 +248,52 @@ export class GestureTracker {
         };
 
         this.onDetection({
-            gesture: isStable ? stableGesture : (accepted ? mapped : "NONE"),
+            gesture: isStable ? stableGesture : detectedGesture,
             rawCategory,
-            confidence: accepted ? avgConfidence : score,
+            confidence: avgConfidence,
             stable: isStable,
             handDetected: true,
             handPosition: mirroredPos
         });
     }
 
-    getStableSnapshot() {
-        if (this.lastStableGesture !== "NONE" && this.lastStableConfidence >= this.confidenceThreshold) {
+    classifyFromLandmarks(lm) {
+        const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+        const wrist = lm[0];
+        const palmScale = Math.max(0.05, dist(wrist, lm[9]));
+
+        const isFingerExtended = (mcpIdx, pipIdx, tipIdx) => {
+            const wristToTip = dist(wrist, lm[tipIdx]);
+            const wristToPip = dist(wrist, lm[pipIdx]);
+            const mcpToTip = dist(lm[mcpIdx], lm[tipIdx]);
+            const mcpToPip = dist(lm[mcpIdx], lm[pipIdx]);
+            return wristToTip > wristToPip * 1.07 && mcpToTip > mcpToPip * 1.12;
+        };
+
+        const indexOpen = isFingerExtended(5, 6, 8);
+        const middleOpen = isFingerExtended(9, 10, 12);
+        const ringOpen = isFingerExtended(13, 14, 16);
+        const pinkyOpen = isFingerExtended(17, 18, 20);
+        const thumbOpen = dist(lm[17], lm[4]) > dist(lm[17], lm[3]) * 1.1 && dist(lm[5], lm[4]) > palmScale * 0.42;
+
+        if (!indexOpen && !middleOpen && !ringOpen && !pinkyOpen) {
+            return { gesture: "ROCK", label: "Closed_Fist", confidence: thumbOpen ? 0.78 : 0.88 };
+        }
+        if (indexOpen && middleOpen && !ringOpen && !pinkyOpen) {
+            return { gesture: "SCISSORS", label: "Victory", confidence: 0.86 };
+        }
+        if (indexOpen && middleOpen && ringOpen && pinkyOpen) {
+            return { gesture: "PAPER", label: "Open_Palm", confidence: thumbOpen ? 0.90 : 0.82 };
+        }
+        return { gesture: "NONE", label: "Hand", confidence: 0 };
+    }
+
+    getStableSnapshot(maxAgeMs = 600) {
+        if (
+            this.lastStableGesture !== "NONE" &&
+            this.lastStableConfidence >= this.confidenceThreshold &&
+            Date.now() - this.lastStableTimestamp <= maxAgeMs
+        ) {
             return {
                 gesture: this.lastStableGesture,
                 confidence: this.lastStableConfidence
@@ -262,8 +316,7 @@ export class GestureTracker {
 
         ctx.save();
 
-        // Glowing aura around palm center
-        const auraColor = activeGesture === "NONE" ? "rgba(0, 240, 255, 0.32)" : "rgba(0, 255, 157, 0.48)";
+        const auraColor = activeGesture === "NONE" ? "rgba(0, 240, 255, 0.32)" : "rgba(0, 255, 157, 0.50)";
         const gradient = ctx.createRadialGradient(
             palm.x * w, palm.y * h, 6,
             palm.x * w, palm.y * h, 68
@@ -275,7 +328,6 @@ export class GestureTracker {
         ctx.arc(palm.x * w, palm.y * h, 68, 0, Math.PI * 2);
         ctx.fill();
 
-        // Hand bones
         ctx.strokeStyle = activeGesture === "NONE" ? "#00f0ff" : "#00ff9d";
         ctx.lineWidth = 3;
         ctx.shadowColor = ctx.strokeStyle;
@@ -289,7 +341,6 @@ export class GestureTracker {
             ctx.stroke();
         }
 
-        // Landmarks
         for (let i = 0; i < landmarks.length; i++) {
             const pt = landmarks[i];
             const isTip = i === 4 || i === 8 || i === 12 || i === 16 || i === 20;

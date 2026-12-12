@@ -573,6 +573,17 @@ button:disabled {
     gap: 6px;
 }
 
+.camera-select {
+    width: 100%;
+    background: #0a1026;
+    color: var(--text);
+    border: 1px solid rgba(0, 240, 255, 0.35);
+    border-radius: 8px;
+    padding: 5px 8px;
+    font-family: var(--font-body);
+    font-size: 0.84rem;
+}
+
 .manual-backup {
     border-top: 1px solid rgba(255, 255, 255, 0.1);
     padding-top: 8px;

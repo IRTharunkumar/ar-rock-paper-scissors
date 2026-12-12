@@ -171,6 +171,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         startCameraBtn: document.getElementById("startCameraBtn"),
         stopCameraBtn: document.getElementById("stopCameraBtn"),
         restartCameraBtn: document.getElementById("restartCameraBtn"),
+        cameraSelect: document.getElementById("cameraSelect"),
         manualMoveButtons: Array.from(document.querySelectorAll(".manual-move-btn")),
 
         playerMoveReadout: document.getElementById("playerMoveReadout"),
@@ -248,6 +249,23 @@ document.addEventListener("DOMContentLoaded", async () => {
     const camera = new WebcamManager({
         previewVideo: els.webcamPreview,
         arBackgroundVideo: els.arBackgroundVideo,
+        onDevicesChanged: (devices, selectedId) => {
+            if (!els.cameraSelect) {
+                return;
+            }
+            if (!devices || devices.length <= 1) {
+                els.cameraSelect.classList.add("hidden");
+                return;
+            }
+            els.cameraSelect.classList.remove("hidden");
+            els.cameraSelect.innerHTML = devices
+                .map((d, i) => {
+                    const label = d.label || `Camera ${i + 1}`;
+                    const selected = d.deviceId === selectedId ? "selected" : "";
+                    return `<option value="${d.deviceId}" ${selected}>${label}</option>`;
+                })
+                .join("");
+        },
         onStatusChange: async ({ status, title, message }) => {
             els.cameraStatusBadge.textContent = status;
             els.cameraStatusBadge.classList.remove("active", "error");
@@ -377,6 +395,8 @@ document.addEventListener("DOMContentLoaded", async () => {
         showScreen("game");
         await applySettings();
         await gameManager.resetMatch();
+        // Preload MediaPipe model in parallel with camera startup
+        gestures.ensureModelLoaded();
         await camera.start();
     }
 
@@ -444,6 +464,12 @@ document.addEventListener("DOMContentLoaded", async () => {
         audio.playClick();
         await camera.restart();
     });
+    if (els.cameraSelect) {
+        els.cameraSelect.addEventListener("change", async () => {
+            camera.setSelectedDeviceId(els.cameraSelect.value);
+            await camera.restart();
+        });
+    }
 
     els.playRoundBtn.addEventListener("click", () => {
         audio.playClick();

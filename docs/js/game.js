@@ -346,7 +346,13 @@ export class GameManager {
                 this.roundPhase = "AWAITING_GESTURE";
                 this.acceptingGesture = true;
 
-                const snapshot = this.gestures.getStableSnapshot();
+                if (!this.camera.isActive()) {
+                    this.els.countdownHint.textContent = "CAMERA OFFLINE — CLICK ROCK / PAPER / SCISSORS BELOW";
+                    this.els.playRoundBtn.disabled = false;
+                    return;
+                }
+
+                const snapshot = this.gestures.getStableSnapshot(650);
                 if (snapshot) {
                     this.submitMove(snapshot.gesture, snapshot.confidence, "WEBCAM");
                 }
@@ -370,7 +376,7 @@ export class GameManager {
         this.els.confidenceValueText.textContent = `${pct}%`;
         this.els.confidenceBarFill.style.width = `${pct}%`;
 
-        if (detection.gesture !== "NONE" && this.roundPhase === "COUNTDOWN") {
+        if (detection.gesture !== "NONE" && (this.roundPhase === "COUNTDOWN" || this.roundPhase === "IDLE")) {
             this.els.playerMoveReadout.textContent = detection.gesture;
             this.arena.setActiveMoves(detection.gesture, null);
         }
@@ -378,15 +384,15 @@ export class GameManager {
         if (
             this.acceptingGesture &&
             this.roundPhase === "AWAITING_GESTURE" &&
-            detection.stable &&
-            detection.gesture !== "NONE"
+            detection.gesture !== "NONE" &&
+            (detection.stable || detection.confidence >= this.gestures.confidenceThreshold)
         ) {
             this.submitMove(detection.gesture, detection.confidence, "WEBCAM");
         }
     }
 
     handleManualMove(move) {
-        if (this.currentState?.matchOver || this.roundPhase === "SUBMITTING" || this.roundPhase === "COUNTDOWN") {
+        if (this.currentState?.matchOver || this.roundPhase === "SUBMITTING") {
             return;
         }
         this.audio.playClick();
