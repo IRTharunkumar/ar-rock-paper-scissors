@@ -376,9 +376,14 @@ export class GameManager {
         this.els.confidenceValueText.textContent = `${pct}%`;
         this.els.confidenceBarFill.style.width = `${pct}%`;
 
-        if (detection.gesture !== "NONE" && (this.roundPhase === "COUNTDOWN" || this.roundPhase === "IDLE")) {
-            this.els.playerMoveReadout.textContent = detection.gesture;
-            this.arena.setActiveMoves(detection.gesture, null);
+        if (this.roundPhase === "COUNTDOWN" || this.roundPhase === "IDLE" || this.roundPhase === "AWAITING_GESTURE") {
+            if (detection.gesture !== "NONE") {
+                this.els.playerMoveReadout.textContent = detection.gesture;
+                this.arena.setPlayerLiveGesture(detection.gesture);
+            } else if (this.roundPhase !== "AWAITING_GESTURE") {
+                this.els.playerMoveReadout.textContent = "READY";
+                this.arena.setPlayerLiveGesture(null);
+            }
         }
 
         if (

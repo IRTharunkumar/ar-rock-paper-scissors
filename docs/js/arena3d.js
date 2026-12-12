@@ -162,7 +162,8 @@ export class Arena3D {
         // Lightweight Background Particles
         this.buildParticles(140);
 
-        this.setActiveMoves("ROCK", "SCISSORS");
+        this.playerLiveGesture = null;
+        this.hideAllMoveObjects();
     }
 
     buildCircularArena() {
@@ -376,7 +377,7 @@ export class Arena3D {
         this.handAnchor = new THREE.Group();
         this.handAnchor.visible = false;
 
-        // Glowing AR tracking ring around the player's hand
+        // Glowing AR tracking rings around the player's hand (player color: cyan/green)
         this.handHalo = new THREE.Mesh(
             new THREE.TorusGeometry(0.85, 0.035, 10, 36),
             new THREE.MeshBasicMaterial({ color: 0x00ff9d, transparent: true, opacity: 0.85 })
@@ -388,18 +389,6 @@ export class Arena3D {
             new THREE.MeshBasicMaterial({ color: 0x00f0ff, transparent: true, opacity: 0.55 })
         );
         this.handAnchor.add(this.handOuterHalo);
-
-        // Mini floating 3D gesture object anchored to the detected hand
-        this.handGestureModels = {
-            ROCK: this.buildRockObject(0x00ff9d),
-            PAPER: this.buildPaperObject(0x00ff9d),
-            SCISSORS: this.buildScissorsObject(0x00ff9d)
-        };
-        Object.values(this.handGestureModels).forEach((m) => {
-            m.scale.setScalar(0.55);
-            m.visible = false;
-            this.handAnchor.add(m);
-        });
 
         this.scene.add(this.handAnchor);
     }
@@ -467,19 +456,43 @@ export class Arena3D {
         }
     }
 
+    hideAllMoveObjects() {
+        if (!this.enabled) {
+            return;
+        }
+        Object.values(this.playerMoves).forEach((m) => { m.visible = false; });
+        Object.values(this.aiMoves).forEach((m) => { m.visible = false; });
+    }
+
+    setPlayerLiveGesture(gesture) {
+        if (!this.enabled) {
+            return;
+        }
+        this.playerLiveGesture = gesture && this.playerMoves[gesture] ? gesture : null;
+        if (this.mode === "clash" || this.mode === "victory") {
+            return;
+        }
+        Object.entries(this.playerMoves).forEach(([key, mesh]) => {
+            mesh.visible = key === this.playerLiveGesture;
+        });
+    }
+
     setActiveMoves(playerMove, aiMove) {
         if (!this.enabled) {
             return;
         }
-        this.playerMove = playerMove || this.playerMove;
-        this.aiMove = aiMove || this.aiMove;
-
-        Object.entries(this.playerMoves).forEach(([key, mesh]) => {
-            mesh.visible = key === this.playerMove;
-        });
-        Object.entries(this.aiMoves).forEach(([key, mesh]) => {
-            mesh.visible = key === this.aiMove;
-        });
+        if (playerMove !== undefined && playerMove !== null) {
+            this.playerMove = playerMove;
+            Object.entries(this.playerMoves).forEach(([key, mesh]) => {
+                mesh.visible = key === this.playerMove;
+            });
+        }
+        if (aiMove !== undefined && aiMove !== null) {
+            this.aiMove = aiMove;
+            Object.entries(this.aiMoves).forEach(([key, mesh]) => {
+                mesh.visible = key === this.aiMove;
+            });
+        }
     }
 
     setCountdownMode(active) {
@@ -487,6 +500,11 @@ export class Arena3D {
             return;
         }
         this.mode = active ? "countdown" : "idle";
+        if (active) {
+            // Hide AI move until round resolves; show player's live hand gesture on the LEFT (Player) side
+            Object.values(this.aiMoves).forEach((m) => { m.visible = false; });
+            this.setPlayerLiveGesture(this.playerLiveGesture);
+        }
     }
 
     triggerClash(playerMove, aiMove, outcome) {
@@ -518,6 +536,8 @@ export class Arena3D {
         this.mode = "idle";
         this.roundOutcome = null;
         this.matchWinner = null;
+        this.playerLiveGesture = null;
+        this.hideAllMoveObjects();
         this.impactRing.material.opacity = 0;
         this.playerObjectAnchor.position.set(-2.2, 0.55, 0.4);
         this.aiObjectAnchor.position.set(2.2, 0.55, 0.4);
@@ -564,22 +584,15 @@ export class Arena3D {
         this.aiAvatar.halo.rotation.z -= dt * 1.1;
         this.aiAvatar.head.rotation.y += dt * 0.8;
 
-        // Hand-Tracked 3D AR Overlay
+        // Hand-Tracked 3D AR Halo (stays cleanly in camera space; 3D gesture object renders on Player left pedestal)
         this.handAnchor.visible = this.handDetected;
         if (this.handDetected) {
             this.handAnchor.position.lerp(this.handTarget, 0.25);
             this.handHalo.rotation.z += dt * 1.8;
             this.handOuterHalo.rotation.z -= dt * 1.2;
-            const hasGesture = this.handGesture !== "NONE" && this.handGestureModels[this.handGesture];
-            const pulse = hasGesture ? 1.12 + Math.sin(t * 8) * 0.08 : 0.92;
+            const hasGesture = this.handGesture && this.handGesture !== "NONE";
+            const pulse = hasGesture ? 1.12 + Math.sin(t * 8) * 0.08 : 0.88;
             this.handHalo.scale.setScalar(pulse);
-            Object.entries(this.handGestureModels).forEach(([key, mesh]) => {
-                mesh.visible = key === this.handGesture;
-                if (mesh.visible) {
-                    mesh.rotation.y += dt * 2.2;
-                    mesh.position.y = Math.sin(t * 5) * 0.08;
-                }
-            });
         }
 
         // Smooth camera movement
@@ -594,12 +607,11 @@ export class Arena3D {
         // Object Duel Animations
         const hover = Math.sin(t * 2.4) * 0.14;
         if (this.mode === "countdown") {
-            const cycle = ["ROCK", "PAPER", "SCISSORS"][Math.floor(t * 7) % 3];
-            Object.entries(this.aiMoves).forEach(([k, m]) => { m.visible = k === cycle; });
-            this.playerObjectAnchor.rotation.y += dt * 3.4;
-            this.aiObjectAnchor.rotation.y -= dt * 3.4;
+            this.playerObjectAnchor.rotation.y += dt * 3.0;
+            this.aiObjectAnchor.rotation.y -= dt * 3.0;
             this.playerObjectAnchor.position.set(-2.2, 0.55 + hover, 0.4);
             this.aiObjectAnchor.position.set(2.2, 0.55 - hover, 0.4);
+            this.playerObjectAnchor.scale.setScalar(this.playerLiveGesture ? 1.16 + Math.sin(t * 9) * 0.06 : 1);
         } else if (this.mode === "clash") {
             this.clashTimer += dt;
             const p = Math.min(this.clashTimer / 0.45, 1);
@@ -643,7 +655,7 @@ export class Arena3D {
             this.aiObjectAnchor.rotation.y -= dt * 0.9;
             this.playerObjectAnchor.position.set(-2.2, 0.55 + hover, 0.4);
             this.aiObjectAnchor.position.set(2.2, 0.55 - hover, 0.4);
-            this.playerObjectAnchor.scale.setScalar(1);
+            this.playerObjectAnchor.scale.setScalar(this.playerLiveGesture ? 1.14 : 1);
             this.aiObjectAnchor.scale.setScalar(1);
             this.impactRing.material.opacity = 0;
         }

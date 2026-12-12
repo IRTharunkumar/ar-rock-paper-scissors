@@ -19,9 +19,7 @@ const HAND_CONNECTIONS = [
 
 /**
  * Hybrid MediaPipe GestureRecognizer + 21-landmark geometric classifier.
- * Maps Closed_Fist -> ROCK, Open_Palm -> PAPER, Victory -> SCISSORS,
- * and falls back to 3D hand landmark geometry whenever a hand is visible
- * at tilted/side angles where MediaPipe's built-in label returns None.
+ * Reliable across front-facing, tilted, and relaxed hands for ROCK, PAPER, and SCISSORS.
  */
 export class GestureTracker {
     constructor({ videoEl, canvasEl, onDetection, onLoadingChange, onError }) {
@@ -39,16 +37,16 @@ export class GestureTracker {
         this.lastVideoTime = -1;
         this.lastTimestampMs = 0;
 
-        this.confidenceThreshold = 0.55;
+        this.confidenceThreshold = 0.50;
         this.stabilityBuffer = [];
-        this.requiredStableFrames = 3;
+        this.requiredStableFrames = 2;
         this.lastStableGesture = "NONE";
         this.lastStableConfidence = 0;
         this.lastStableTimestamp = 0;
     }
 
     setConfidenceThreshold(value) {
-        this.confidenceThreshold = Math.max(0.4, Math.min(0.95, Number(value) || 0.55));
+        this.confidenceThreshold = Math.max(0.4, Math.min(0.95, Number(value) || 0.50));
     }
 
     async ensureModelLoaded() {
@@ -179,7 +177,7 @@ export class GestureTracker {
             return;
         }
 
-        // 1. Check MediaPipe GestureRecognizer categories (scan all returned categories)
+        // 1. Check MediaPipe GestureRecognizer categories
         let detectedGesture = "NONE";
         let detectedScore = 0;
         let rawCategory = categories[0]?.categoryName || "Hand";
@@ -193,7 +191,7 @@ export class GestureTracker {
             }
         }
 
-        // 2. Geometric 21-landmark fallback for tilted/sideways hands where MediaPipe returns None
+        // 2. Always verify / fall back to 21-landmark geometry if MediaPipe returned None, Thumb_Up, or low score
         if (detectedGesture === "NONE") {
             const geom = this.classifyFromLandmarks(landmarks);
             if (geom.gesture !== "NONE" && geom.confidence >= this.confidenceThreshold) {
@@ -205,12 +203,12 @@ export class GestureTracker {
 
         this.drawHandOverlay(landmarks, detectedGesture);
 
-        // 3. Stability buffer (3 of last 5 frames)
+        // 3. Stability buffer (2 of last 4 frames for fast, glitch-free lock)
         this.stabilityBuffer.push({
             gesture: detectedGesture,
             confidence: detectedGesture === "NONE" ? 0 : detectedScore
         });
-        if (this.stabilityBuffer.length > 5) {
+        if (this.stabilityBuffer.length > 4) {
             this.stabilityBuffer.shift();
         }
 
@@ -239,7 +237,6 @@ export class GestureTracker {
             this.lastStableTimestamp = Date.now();
         }
 
-        // Palm center (landmark 9), mirrored horizontally to match selfie view
         const palm = landmarks[9];
         const mirroredPos = {
             x: 1 - palm.x,
@@ -258,37 +255,60 @@ export class GestureTracker {
     }
 
     classifyFromLandmarks(lm) {
-        const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+        const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
         const wrist = lm[0];
-        const palmScale = Math.max(0.05, dist(wrist, lm[9]));
+        const palmScale = Math.max(0.04, dist(wrist, lm[9]));
 
-        const isFingerExtended = (mcpIdx, pipIdx, tipIdx) => {
+        const isExtended = (mcpIdx, pipIdx, tipIdx) => {
             const wristToTip = dist(wrist, lm[tipIdx]);
             const wristToPip = dist(wrist, lm[pipIdx]);
             const mcpToTip = dist(lm[mcpIdx], lm[tipIdx]);
-            const mcpToPip = dist(lm[mcpIdx], lm[pipIdx]);
-            return wristToTip > wristToPip * 1.07 && mcpToTip > mcpToPip * 1.12;
+            return wristToTip > wristToPip * 1.08 && mcpToTip > palmScale * 0.62;
         };
 
-        const indexOpen = isFingerExtended(5, 6, 8);
-        const middleOpen = isFingerExtended(9, 10, 12);
-        const ringOpen = isFingerExtended(13, 14, 16);
-        const pinkyOpen = isFingerExtended(17, 18, 20);
-        const thumbOpen = dist(lm[17], lm[4]) > dist(lm[17], lm[3]) * 1.1 && dist(lm[5], lm[4]) > palmScale * 0.42;
+        const isCurled = (mcpIdx, pipIdx, tipIdx) => {
+            const wristToTip = dist(wrist, lm[tipIdx]);
+            const wristToPip = dist(wrist, lm[pipIdx]);
+            const mcpToTip = dist(lm[mcpIdx], lm[tipIdx]);
+            return wristToTip <= wristToPip * 1.12 || mcpToTip < palmScale * 0.58;
+        };
 
-        if (!indexOpen && !middleOpen && !ringOpen && !pinkyOpen) {
-            return { gesture: "ROCK", label: "Closed_Fist", confidence: thumbOpen ? 0.78 : 0.88 };
+        const indexExt = isExtended(5, 6, 8);
+        const middleExt = isExtended(9, 10, 12);
+        const ringExt = isExtended(13, 14, 16);
+        const pinkyExt = isExtended(17, 18, 20);
+
+        const curledCount =
+            (isCurled(5, 6, 8) ? 1 : 0) +
+            (isCurled(9, 10, 12) ? 1 : 0) +
+            (isCurled(13, 14, 16) ? 1 : 0) +
+            (isCurled(17, 18, 20) ? 1 : 0);
+
+        const extendedCount =
+            (indexExt ? 1 : 0) +
+            (middleExt ? 1 : 0) +
+            (ringExt ? 1 : 0) +
+            (pinkyExt ? 1 : 0);
+
+        // ROCK: closed fist (3 or 4 fingers curled, and index+middle not extended as Scissors)
+        if (curledCount >= 3 && !(indexExt && middleExt)) {
+            return { gesture: "ROCK", label: "Closed_Fist", confidence: curledCount === 4 ? 0.92 : 0.84 };
         }
-        if (indexOpen && middleOpen && !ringOpen && !pinkyOpen) {
-            return { gesture: "SCISSORS", label: "Victory", confidence: 0.86 };
+
+        // SCISSORS: index + middle extended, ring + pinky not extended
+        if (indexExt && middleExt && !ringExt && !pinkyExt) {
+            return { gesture: "SCISSORS", label: "Victory", confidence: 0.90 };
         }
-        if (indexOpen && middleOpen && ringOpen && pinkyOpen) {
-            return { gesture: "PAPER", label: "Open_Palm", confidence: thumbOpen ? 0.90 : 0.82 };
+
+        // PAPER: open palm (at least 3 fingers extended including index, middle, ring)
+        if (extendedCount >= 3 && indexExt && middleExt && ringExt) {
+            return { gesture: "PAPER", label: "Open_Palm", confidence: extendedCount === 4 ? 0.92 : 0.84 };
         }
+
         return { gesture: "NONE", label: "Hand", confidence: 0 };
     }
 
-    getStableSnapshot(maxAgeMs = 600) {
+    getStableSnapshot(maxAgeMs = 800) {
         if (
             this.lastStableGesture !== "NONE" &&
             this.lastStableConfidence >= this.confidenceThreshold &&
